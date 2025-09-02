@@ -1,0 +1,336 @@
+name: Bootstrap Repo
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  scaffold:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Generate files
+        run: |
+          set -euo pipefail
+
+          make_dir() { mkdir -p "$1"; }
+
+          make_dir app app/agents app/tools app/data app/safety app/eval k8s scripts .github/workflows
+
+          # --- root files ---
+          cat > .gitignore <<'EOF'
+__pycache__/
+*.pyc
+.env
+.venv/
+.DS_Store
+node_modules/
+EOF
+
+          cat > LICENSE <<'EOF'
+MIT License
+Copyright (c) 2025
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software...
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND.
+EOF
+
+          cat > requirements.txt <<'EOF'
+fastapi==0.115.0
+uvicorn[standard]==0.30.6
+pydantic==2.8.2
+httpx==0.27.2
+opentelemetry-sdk==1.25.0
+opentelemetry-instrumentation-fastapi==0.46b0
+opentelemetry-exporter-otlp==1.25.0
+python-dotenv==1.0.1
+pytest==8.3.2
+ruff==0.6.8
+EOF
+
+          cat > pyproject.toml <<'EOF'
+[project]
+name = "webshop"
+version = "0.1.0"
+description = "Multi-agent LLM webshop skeleton"
+requires-python = ">=3.10"
+readme = "README.md"
+dependencies = []
+
+[tool.ruff]
+line-length = 100
+select = ["E","F","I"]
+EOF
+
+          cat > .env.example <<'EOF'
+POSTGRES_DSN=postgresql://postgres:postgres@localhost:5432/postgres
+OTEL_EXPORTER_OTLP_ENDPOINT=
+OPENAI_API_KEY=
+EOF
+
+          cat > Makefile <<'EOF'
+.PHONY: run dev test fmt lint
+run: ; uvicorn app.main:app --host 0.0.0.0 --port 8000
+dev: ; uvicorn app.main:app --reload
+test: ; pytest -q
+fmt: ; ruff check --fix . || true
+lint: ; ruff check . || true
+EOF
+
+          cat > docker-compose.yml <<'EOF'
+version: '3.9'
+services:
+  api:
+    build: .
+    command: uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
+    ports: ['8000:8000']
+    env_file: .env
+    volumes: ['.:/app']
+  db:
+    image: postgres:16
+    environment:
+      POSTGRES_PASSWORD: postgres
+    ports: ['5432:5432']
+EOF
+
+          cat > README.md <<'EOF'
+# Webshop Multi-Agent LLM Skeleton
+
+Head AI orchestrator with specialist agents. GitHub Actions CI included.
+
+## Quickstart
+python -m venv .venv && source .venv/bin/activate
+pip install -r requirements.txt
+cp .env.example .env
+make dev  # http://localhost:8000
+
+## GitHub Actions
+CI runs on push/PR. Tag v* to trigger release workflow to GHCR.
+EOF
+
+          # --- app ---
+          cat > app/__init__.py <<'EOF'
+# package
+EOF
+
+          cat > app/main.py <<'EOF'
+from fastapi import FastAPI, Header, HTTPException
+from app.orchestrator import handle
+
+app = FastAPI(title="Webshop Orchestrator")
+
+@app.get("/")
+def root():
+    return {"status": "ok"}
+
+@app.post("/v1/chat")
+async def chat(payload: dict, x_user_id: str | None = Header(default=None)):
+    if not x_user_id:
+        raise HTTPException(400, "missing X-User-Id")
+    return await handle("chat", payload, {"user_id": x_user_id})
+
+@app.post("/v1/search")
+async def search(payload: dict):
+    return await handle("search.query", payload, {})
+EOF
+
+          cat > app/orchestrator.py <<'EOF'
+from app.policy_gate import allow_pre, allow_post
+from app.agents import catalog, search, pricing, checkout, risk, support, compliance
+
+ROUTES = {
+    "catalog.upsert": catalog.run,
+    "search.query": search.run,
+    "pricing.quote": pricing.run,
+    "checkout.process": checkout.run,
+    "risk.score": risk.run,
+    "support.handle": support.run,
+    "moderate": compliance.run,
+    "chat": support.run  # placeholder
+}
+
+async def handle(intent: str, payload: dict, ctx: dict):
+    pre = await allow_pre(intent, payload, ctx)
+    if not pre.get("allow"): return {"error": "blocked", "reason": pre.get("reason")}
+    fn = ROUTES.get(intent)
+    if not fn: return {"error": "unknown_intent"}
+    out = await fn(payload, ctx)
+    post = await allow_post(intent, out, ctx)
+    if not post.get("allow"): return {"error": "blocked_post", "reason": post.get("reason")}
+    return out
+EOF
+
+          cat > app/policy_gate.py <<'EOF'
+def _detect_pii(_): return False  # TODO: replace
+def _moderate(_): return True     # TODO: replace
+
+async def allow_pre(intent, payload, ctx):
+    if _detect_pii(payload): return {"allow": False, "reason": "PII risk"}
+    if intent in {"catalog.upsert", "chat"} and not _moderate(payload):
+        return {"allow": False, "reason": "content policy"}
+    return {"allow": True}
+
+async def allow_post(intent, output, ctx):
+    if _detect_pii(output): return {"allow": False, "reason": "PII in output"}
+    return {"allow": True}
+EOF
+
+          # --- agents ---
+          for n in catalog search pricing checkout risk support compliance; do
+            cat > app/agents/${n}.py <<EOF
+async def run(payload, ctx):
+    return {"agent": "${n}", "ok": True, "echo": payload}
+EOF
+          done
+          cat > app/agents/__init__.py <<'EOF'
+# agents package
+EOF
+
+          # --- tools ---
+          for n in payments tax shipping cms search_index vector; do
+            cat > app/tools/${n}.py <<EOF
+# ${n} tool stub
+EOF
+          done
+          cat > app/tools/__init__.py <<'EOF'
+# tools package
+EOF
+
+          # --- data ---
+          cat > app/data/models.py <<'EOF'
+# ORM models placeholder
+EOF
+          cat > app/data/db.py <<'EOF'
+# db utilities placeholder
+async def audit_log(*_, **__): return True
+EOF
+          cat > app/data/__init__.py <<'EOF'
+# data package
+EOF
+
+          # --- safety ---
+          cat > app/safety/pii.py <<'EOF'
+# PII detection placeholder
+EOF
+          cat > app/safety/moderation.py <<'EOF'
+# Moderation placeholder
+EOF
+          cat > app/safety/__init__.py <<'EOF'
+# safety package
+EOF
+
+          # --- eval ---
+          cat > app/eval/tests.py <<'EOF'
+def test_placeholder(): assert True
+EOF
+          cat > app/eval/redteam.py <<'EOF'
+# red-team tests placeholder
+EOF
+          cat > app/eval/__init__.py <<'EOF'
+# eval package
+EOF
+
+          # --- k8s ---
+          cat > k8s/deployment.yaml <<'EOF'
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: api }
+spec:
+  replicas: 2
+  selector: { matchLabels: { app: api } }
+  template:
+    metadata: { labels: { app: api } }
+    spec:
+      containers:
+        - name: api
+          image: ghcr.io/ORG/REPO:latest
+          ports: [{containerPort: 8000}]
+EOF
+
+          cat > k8s/service.yaml <<'EOF'
+apiVersion: v1
+kind: Service
+metadata: { name: api-svc }
+spec:
+  selector: { app: api }
+  ports: [{ port: 80, targetPort: 8000 }]
+  type: ClusterIP
+EOF
+
+          cat > k8s/ingress.yaml <<'EOF'
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata: { name: api-ingress }
+spec:
+  rules:
+    - http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: api-svc
+                port: { number: 80 }
+EOF
+
+          cat > k8s/hpa.yaml <<'EOF'
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata: { name: api-hpa }
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: api
+  minReplicas: 2
+  maxReplicas: 10
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target:
+          type: Utilization
+          averageUtilization: 70
+EOF
+
+          # --- scripts ---
+          cat > scripts/dev_run.sh <<'EOF'
+#!/usr/bin/env bash
+uvicorn app.main:app --reload
+EOF
+          chmod +x scripts/dev_run.sh
+
+          cat > scripts/format.sh <<'EOF'
+#!/usr/bin/env bash
+ruff check --fix .
+EOF
+          chmod +x scripts/format.sh
+
+          cat > scripts/lint.sh <<'EOF'
+#!/usr/bin/env bash
+ruff check .
+EOF
+          chmod +x scripts/lint.sh
+
+      - name: Commit changes
+        run: |
+          set -e
+          if [ -n "$(git status --porcelain)" ]; then
+            git config user.name "github-actions"
+            git config user.email "actions@users.noreply.github.com"
+            git add -A
+            git commit -m "Bootstrap repo files"
+            git push
+          else
+            echo "No changes."
+          fi
+
+After commit, open the Actions tab. When the workflow finishes, your repo will contain the full scaffold.
+
